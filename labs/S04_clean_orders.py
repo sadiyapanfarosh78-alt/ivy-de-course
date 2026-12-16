@@ -111,3 +111,114 @@ print(silver.count(), quarantine.count())   # 4497 503
 # MAGIC %md
 # MAGIC ## Done?
 # MAGIC Commit with the message `S04: clean messy orders to silver`.
+
+# COMMAND ----------
+
+# Exercise 1: Inferred versus declared
+path = "/Volumes/workspace/default/raw/orders_messy.csv"
+raw_inf = spark.read.csv(path, header=True, inferSchema=True)
+raw_inf.printSchema()
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Exercise 1: Inferred versus declared
+# MAGIC
+# MAGIC **Columns not typed the way I want in silver**
+# MAGIC
+# MAGIC 1. order_ts: inferred string, should be timestamp. It has two date formats, so Spark kept it as text.
+# MAGIC 2. order_amount: inferred string, should be decimal(10,2). Some values have "Rs." or commas, so Spark kept it as text.
+# MAGIC 3. delivery_fee: inferred integer, should be decimal(10,2). It has only whole numbers, but it is money.
+# MAGIC 4. discount: inferred double, should be decimal(10,2). It has decimal points, but double is not exact for money.
+# MAGIC
+# MAGIC **DDL schema for a clean file**
+# MAGIC
+# MAGIC order_id INT, customer_id STRING, store_id STRING, order_ts TIMESTAMP,
+# MAGIC payment_method STRING, order_status STRING, items_count INT,
+# MAGIC order_amount DECIMAL(10,2), delivery_fee DECIMAL(10,2), discount DECIMAL(10,2)
+
+# COMMAND ----------
+
+# Exercise 2: Measure the dirt (raw file, 5226 rows)
+a = raw.filter(col("order_ts").rlike(r"^\d{2}/\d{2}/\d{4}")).count()
+b = raw.filter(col("order_amount").startswith("Rs.")).count()
+c = raw.filter(col("order_amount").contains(",")).count()
+d = raw.filter(col("items_count") < 0).count()
+
+print("(a) dd/MM/yyyy dates:", a)
+print("(b) amounts starting with Rs.:", b)
+print("(c) amounts with a comma:", c)
+print("(d) negative items_count:", d)
+
+# COMMAND ----------
+
+# Exercise 3: keep rows that only miss order_amount
+reason3 = concat_ws(", ",
+    when(col("customer_id").isNull(), lit("missing customer_id")),
+    when(col("items_count") < 0, lit("negative items_count")),
+    when(col("order_ts").isNull(), lit("missing order_ts")))
+
+tagged3 = (clean
+    .withColumn("amount_missing", col("order_amount").isNull())
+    .withColumn("order_amount", coalesce(col("order_amount"), lit(0).cast("decimal(10,2)")))
+    .withColumn("order_date", to_date("order_ts"))
+    .withColumn("order_month", date_format("order_ts", "yyyy-MM"))
+    .withColumn("dq_reason", reason3))
+
+silver3 = tagged3.filter(col("dq_reason") == "").drop("dq_reason")
+
+print("silver rows:", silver3.count())
+print("flagged rows:", silver3.filter("amount_missing").count())
+
+# COMMAND ----------
+
+# Exercise 4: two ways to remove duplicates
+print("dropDuplicates():", raw.dropDuplicates().count())
+print('dropDuplicates(["order_id"]):', raw.dropDuplicates(["order_id"]).count())
+
+# COMMAND ----------
+
+# Exercise 5: write silver in three formats and compare sizes
+import builtins
+
+silver_df = spark.table("workspace.default.orders_silver")
+base = "/Volumes/workspace/default/raw/out"
+
+silver_df.coalesce(1).write.mode("overwrite").option("header", True).csv(f"{base}/silver_csv")
+silver_df.coalesce(1).write.mode("overwrite").json(f"{base}/silver_json")
+silver_df.coalesce(1).write.mode("overwrite").parquet(f"{base}/silver_parquet")
+
+for name in ["silver_csv", "silver_json", "silver_parquet"]:
+    files = dbutils.fs.ls(f"{base}/{name}")
+    size = builtins.sum(f.size for f in files if f.name.startswith("part-"))
+    print(name, size, "bytes")
+
+print("delta", spark.sql("DESCRIBE DETAIL workspace.default.orders_silver").first()["sizeInBytes"], "bytes")
+
+# COMMAND ----------
+
+import builtins
+
+for name in ["silver_csv", "silver_json", "silver_parquet"]:
+    files = dbutils.fs.ls(f"{base}/{name}")
+    size = builtins.sum(f.size for f in files if f.name.startswith("part-"))
+    print(name, size, "bytes")
+
+print("delta", spark.sql("DESCRIBE DETAIL workspace.default.orders_silver").first()["sizeInBytes"], "bytes")
+
+# COMMAND ----------
+
+dated = (spark.table("workspace.default.orders_silver")
+    .withColumn("order_hour", hour("order_ts"))                  # hour, 0 to 23
+    .withColumn("day_name", date_format("order_ts", "EEEE")))    # Monday, Tuesday...
+
+display(dated.groupBy("order_hour").count().orderBy(desc("count")))
+
+weekend = dated.filter(col("day_name").isin("Saturday", "Sunday")).count()
+print("weekend orders:", weekend)
+
+# COMMAND ----------
+
+# Exercise 4: two ways to remove duplicates
+print("all columns:", raw.dropDuplicates().count())
+print("order_id only:", raw.dropDuplicates(["order_id"]).count())
