@@ -222,3 +222,16 @@ print("weekend orders:", weekend)
 # Exercise 4: two ways to remove duplicates
 print("all columns:", raw.dropDuplicates().count())
 print("order_id only:", raw.dropDuplicates(["order_id"]).count())
+
+# COMMAND ----------
+
+from pyspark.sql.functions import col
+
+s = spark.table("workspace.default.orders_silver")
+
+print("rows:", s.count())
+print("duplicate order_ids:", s.count() - s.select("order_id").distinct().count())
+print("missing values:", s.filter("customer_id IS NULL OR order_ts IS NULL OR order_amount IS NULL").count())
+print("negative items:", s.filter(col("items_count") < 0).count())
+s.select("payment_method").distinct().show()
+s.printSchema()
